@@ -1,0 +1,665 @@
+#!/usr/bin/env bash
+
+# git-switch - An interactive terminal tool for switching Git SSH keys
+# Version 2.0.0 - Interactive menu with key creation
+
+set -e
+
+# Colors and styling
+readonly BOLD="\033[1m"
+readonly DIM="\033[2m"
+readonly RESET="\033[0m"
+readonly RED="\033[31m"
+readonly GREEN="\033[32m"
+readonly YELLOW="\033[33m"
+readonly BLUE="\033[34m"
+readonly MAGENTA="\033[35m"
+readonly CYAN="\033[36m"
+readonly WHITE="\033[37m"
+readonly BG_BLUE="\033[44m"
+readonly BG_CYAN="\033[46m"
+
+# Emoji/Unicode characters for visual flair
+readonly KEY_ICON="🔑"
+readonly CHECK="✓"
+readonly CROSS="✗"
+readonly ARROW="→"
+readonly STAR="★"
+readonly POINTER="▶"
+
+# Configuration
+readonly SSH_DIR="$HOME/.ssh"
+readonly CONFIG_FILE="$HOME/.ssh/git-switch-config"
+readonly SSH_CONFIG="$HOME/.ssh/config"
+
+# Functions
+
+print_header() {
+    clear
+    echo -e "${BOLD}${CYAN}"
+    echo "╔══════════════════════════════════════╗"
+    echo "║           ${KEY_ICON}  GIT-SWITCH ${KEY_ICON}          ║"
+    echo "║       SSH Key Switcher for Git       ║"
+    echo "╚══════════════════════════════════════╝"
+    echo -e "${RESET}"
+}
+
+print_error() {
+    echo -e "${RED}${CROSS} Error: $1${RESET}" >&2
+}
+
+print_success() {
+    echo -e "${GREEN}${CHECK} $1${RESET}"
+}
+
+print_info() {
+    echo -e "${BLUE}${ARROW} $1${RESET}"
+}
+
+# Get alias for a key (returns keyfile if alias exists)
+get_alias_target() {
+    local alias="$1"
+    if [[ -f "$CONFIG_FILE" ]]; then
+        grep "^${alias}=" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2
+    fi
+}
+
+# Get all aliases for a specific key
+get_key_aliases() {
+    local keyname="$1"
+    local aliases=()
+    
+    if [[ -f "$CONFIG_FILE" ]]; then
+        while IFS='=' read -r alias keyfile; do
+            if [[ "$keyfile" == "$keyname" ]]; then
+                aliases+=("$alias")
+            fi
+        done < "$CONFIG_FILE"
+    fi
+    
+    echo "${aliases[*]}"
+}
+
+save_alias() {
+    local alias="$1"
+    local keyfile="$2"
+    
+    touch "$CONFIG_FILE"
+    
+    if grep -q "^${alias}=" "$CONFIG_FILE" 2>/dev/null; then
+        grep -v "^${alias}=" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
+        mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+    fi
+    
+    echo "${alias}=${keyfile}" >> "$CONFIG_FILE"
+}
+
+remove_alias() {
+    local alias="$1"
+    
+    if [[ -f "$CONFIG_FILE" ]]; then
+        if grep -q "^${alias}=" "$CONFIG_FILE" 2>/dev/null; then
+            grep -v "^${alias}=" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
+            mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        fi
+    fi
+}
+
+get_current_key() {
+    if [[ -f "$SSH_CONFIG" ]] && grep -q "^Host github.com" "$SSH_CONFIG"; then
+        local identity_file=$(grep -A5 "^Host github.com" "$SSH_CONFIG" | grep "IdentityFile" | head -1 | awk '{print $2}' | sed "s|~|$HOME|")
+        if [[ -n "$identity_file" ]]; then
+            basename "$identity_file"
+        fi
+    fi
+}
+
+# Get all available keys
+get_all_keys() {
+    local keys=()
+    for keyfile in "$SSH_DIR"/*.pub; do
+        [[ -f "$keyfile" ]] || continue
+        keys+=("$(basename "$keyfile" .pub)")
+    done
+    echo "${keys[@]}"
+}
+
+switch_key() {
+    local target="$1"
+    
+    # Check if target is an alias
+    local alias_target=$(get_alias_target "$target")
+    if [[ -n "$alias_target" ]]; then
+        target="$alias_target"
+    fi
+    
+    # Verify key exists
+    local private_key="$SSH_DIR/$target"
+    local public_key="$SSH_DIR/$target.pub"
+    
+    if [[ ! -f "$private_key" ]] || [[ ! -f "$public_key" ]]; then
+        return 1
+    fi
+    
+    # Backup existing SSH config
+    if [[ -f "$SSH_CONFIG" ]]; then
+        cp "$SSH_CONFIG" "${SSH_CONFIG}.backup"
+    fi
+    
+    # Update SSH config
+    update_ssh_config "$private_key"
+    
+    return 0
+}
+
+update_ssh_config() {
+    local key_path="$1"
+    
+    local temp_config="${SSH_CONFIG}.tmp"
+    
+    if [[ -f "$SSH_CONFIG" ]]; then
+        awk '
+            /^Host (github\.com|gitlab\.com|bitbucket\.org)$/ { skip=1; next }
+            skip && /^$/ { skip=0; next }
+            skip && /^Host / { skip=0 }
+            !skip { print }
+        ' "$SSH_CONFIG" > "$temp_config"
+        mv "$temp_config" "$SSH_CONFIG"
+    else
+        touch "$SSH_CONFIG"
+    fi
+    
+    cat >> "$SSH_CONFIG" << EOF
+
+Host github.com
+    HostName github.com
+    User git
+    IdentityFile $key_path
+    IdentitiesOnly yes
+
+Host gitlab.com
+    HostName gitlab.com
+    User git
+    IdentityFile $key_path
+    IdentitiesOnly yes
+
+Host bitbucket.org
+    HostName bitbucket.org
+    User git
+    IdentityFile $key_path
+    IdentitiesOnly yes
+EOF
+
+    chmod 600 "$SSH_CONFIG"
+}
+
+# Interactive menu for main actions
+show_main_menu() {
+    local selected=0
+    local options=("Switch SSH Key" "Create Alias" "Create New Key" "Exit")
+    
+    while true; do
+        print_header
+        
+        local current_key=$(get_current_key)
+        if [[ -n "$current_key" ]]; then
+            echo -e "${DIM}Current key: ${GREEN}${BOLD}$current_key${RESET}\n"
+        else
+            echo -e "${DIM}No key currently configured${RESET}\n"
+        fi
+        
+        echo -e "${BOLD}What would you like to do?${RESET}\n"
+        
+        for i in "${!options[@]}"; do
+            if [[ $i -eq $selected ]]; then
+                echo -e "  ${BG_CYAN}${BOLD} ${POINTER} ${options[$i]} ${RESET}"
+            else
+                echo -e "     ${options[$i]}"
+            fi
+        done
+        
+        echo -e "\n${DIM}Use ↑/↓ arrows to navigate, Enter to select, q to quit${RESET}"
+        
+        # Read single character
+        read -rsn1 key
+        
+        case "$key" in
+            $'\x1b')  # ESC sequence
+                read -rsn2 key 2>/dev/null || key=""
+                case "$key" in
+                    '[A')  # Up arrow
+                        ((selected > 0)) && ((selected--))
+                        ;;
+                    '[B')  # Down arrow
+                        ((selected < ${#options[@]} - 1)) && ((selected++))
+                        ;;
+                esac
+                ;;
+            '')  # Enter
+                case $selected in
+                    0) show_key_selection_menu ;;
+                    1) show_alias_menu ;;
+                    2) create_new_key ;;
+                    3) exit 0 ;;
+                esac
+                ;;
+            q|Q)
+                exit 0
+                ;;
+        esac
+    done
+}
+
+# Interactive menu for selecting a key to switch to
+show_key_selection_menu() {
+    local keys=($(get_all_keys))
+    
+    if [[ ${#keys[@]} -eq 0 ]]; then
+        print_header
+        print_error "No SSH keys found in $SSH_DIR"
+        echo ""
+        echo "Press Enter to go back..."
+        read -r
+        return
+    fi
+    
+    local selected=0
+    local current_key=$(get_current_key)
+    
+    while true; do
+        print_header
+        echo -e "${BOLD}${CYAN}Select a key to switch to:${RESET}\n"
+        
+        for i in "${!keys[@]}"; do
+            local key="${keys[$i]}"
+            local aliases=$(get_key_aliases "$key")
+            local is_current=""
+            
+            [[ "$key" == "$current_key" ]] && is_current="${GREEN}${STAR} "
+            
+            if [[ $i -eq $selected ]]; then
+                echo -ne "  ${BG_CYAN}${BOLD} ${POINTER} ${is_current}${key}${RESET}"
+            else
+                echo -ne "     ${is_current}${CYAN}${key}${RESET}"
+            fi
+            
+            if [[ -n "$aliases" ]]; then
+                echo -e " ${DIM}(${YELLOW}${aliases}${RESET}${DIM})${RESET}"
+            else
+                echo ""
+            fi
+        done
+        
+        echo -e "\n${DIM}↑/↓: Navigate | Enter: Select | Esc/b: Back${RESET}"
+        
+        read -rsn1 key
+        
+        case "$key" in
+            $'\x1b')
+                read -rsn2 key 2>/dev/null || key=""
+                case "$key" in
+                    '[A') ((selected > 0)) && ((selected--)) ;;
+                    '[B') ((selected < ${#keys[@]} - 1)) && ((selected++)) ;;
+                    *) return ;;  # ESC pressed
+                esac
+                ;;
+            '')  # Enter
+                if switch_key "${keys[$selected]}"; then
+                    print_header
+                    print_success "Switched to key: ${CYAN}${BOLD}${keys[$selected]}${RESET}"
+                    echo ""
+                    echo "Press Enter to continue..."
+                    read -r
+                    return
+                else
+                    print_header
+                    print_error "Failed to switch to key: ${keys[$selected]}"
+                    echo ""
+                    echo "Press Enter to continue..."
+                    read -r
+                fi
+                ;;
+            b|B)
+                return
+                ;;
+        esac
+    done
+}
+
+# Interactive menu for creating aliases
+show_alias_menu() {
+    local keys=($(get_all_keys))
+    
+    if [[ ${#keys[@]} -eq 0 ]]; then
+        print_header
+        print_error "No SSH keys found in $SSH_DIR"
+        echo ""
+        echo "Press Enter to go back..."
+        read -r
+        return
+    fi
+    
+    local selected=0
+    
+    while true; do
+        print_header
+        echo -e "${BOLD}${YELLOW}Select a key to create an alias for:${RESET}\n"
+        
+        for i in "${!keys[@]}"; do
+            local key="${keys[$i]}"
+            local aliases=$(get_key_aliases "$key")
+            
+            if [[ $i -eq $selected ]]; then
+                echo -ne "  ${BG_CYAN}${BOLD} ${POINTER} ${key}${RESET}"
+            else
+                echo -ne "     ${CYAN}${key}${RESET}"
+            fi
+            
+            if [[ -n "$aliases" ]]; then
+                echo -e " ${DIM}(current: ${YELLOW}${aliases}${RESET}${DIM})${RESET}"
+            else
+                echo ""
+            fi
+        done
+        
+        echo -e "\n${DIM}↑/↓: Navigate | Enter: Select | Esc/b: Back${RESET}"
+        
+        read -rsn1 key
+        
+        case "$key" in
+            $'\x1b')
+                read -rsn2 key 2>/dev/null || key=""
+                case "$key" in
+                    '[A') ((selected > 0)) && ((selected--)) ;;
+                    '[B') ((selected < ${#keys[@]} - 1)) && ((selected++)) ;;
+                    *) return ;;
+                esac
+                ;;
+            '')  # Enter
+                print_header
+                echo -e "${BOLD}Creating alias for: ${CYAN}${keys[$selected]}${RESET}\n"
+                echo -ne "Enter alias name: "
+                read -r alias_name
+                
+                if [[ -z "$alias_name" ]]; then
+                    print_error "Alias name cannot be empty"
+                    echo ""
+                    echo "Press Enter to continue..."
+                    read -r
+                    continue
+                fi
+                
+                save_alias "$alias_name" "${keys[$selected]}"
+                print_success "Created alias: ${YELLOW}${BOLD}$alias_name${RESET} ${ARROW} ${CYAN}${keys[$selected]}${RESET}"
+                echo ""
+                echo "Press Enter to continue..."
+                read -r
+                return
+                ;;
+            b|B)
+                return
+                ;;
+        esac
+    done
+}
+
+# Create a new SSH key
+create_new_key() {
+    print_header
+    echo -e "${BOLD}${GREEN}Create New SSH Key${RESET}\n"
+    
+    echo -e "${BOLD}Key type:${RESET}"
+    echo -e "  ${DIM}1) ed25519 (recommended - modern, secure, fast)${RESET}"
+    echo -e "  ${DIM}2) rsa 4096 (traditional, widely compatible)${RESET}"
+    echo ""
+    echo -ne "Select key type [1]: "
+    read -r key_type_choice
+    
+    key_type_choice=${key_type_choice:-1}
+    
+    local key_type
+    local key_opts
+    
+    case "$key_type_choice" in
+        1)
+            key_type="ed25519"
+            key_opts="-t ed25519"
+            ;;
+        2)
+            key_type="rsa"
+            key_opts="-t rsa -b 4096"
+            ;;
+        *)
+            print_error "Invalid choice"
+            echo ""
+            echo "Press Enter to continue..."
+            read -r
+            return
+            ;;
+    esac
+    
+    echo ""
+    echo -ne "Enter a name for your key (e.g., 'work', 'personal'): "
+    read -r key_name
+    
+    if [[ -z "$key_name" ]]; then
+        print_error "Key name cannot be empty"
+        echo ""
+        echo "Press Enter to continue..."
+        read -r
+        return
+    fi
+    
+    # Construct full key path
+    local key_path="$SSH_DIR/id_${key_name}_${key_type}"
+    
+    # Check if key already exists
+    if [[ -f "$key_path" ]]; then
+        print_error "Key already exists: $key_path"
+        echo ""
+        echo "Press Enter to continue..."
+        read -r
+        return
+    fi
+    
+    echo ""
+    echo -ne "Enter your email address (for key comment): "
+    read -r email
+    
+    if [[ -z "$email" ]]; then
+        email="$(whoami)@$(hostname)"
+        echo -e "${DIM}Using default: $email${RESET}"
+    fi
+    
+    echo ""
+    echo -e "${BOLD}Creating key...${RESET}"
+    echo ""
+    
+    # Create the key
+    if ssh-keygen $key_opts -f "$key_path" -C "$email"; then
+        echo ""
+        print_success "Key created successfully!"
+        echo ""
+        echo -e "${BOLD}Key details:${RESET}"
+        echo -e "  Private key: ${CYAN}$key_path${RESET}"
+        echo -e "  Public key:  ${CYAN}$key_path.pub${RESET}"
+        echo ""
+        
+        # Show the public key
+        echo -e "${BOLD}Your public key (add this to GitHub/GitLab/Bitbucket):${RESET}"
+        echo -e "${DIM}────────────────────────────────────────${RESET}"
+        cat "$key_path.pub"
+        echo -e "${DIM}────────────────────────────────────────${RESET}"
+        echo ""
+        
+        echo -e "${BOLD}Next steps:${RESET}"
+        echo "  1. Copy the public key above"
+        echo "  2. Add it to your Git hosting service:"
+        echo "     • GitHub: Settings → SSH and GPG keys → New SSH key"
+        echo "     • GitLab: Preferences → SSH Keys"
+        echo "     • Bitbucket: Personal settings → SSH keys"
+        echo ""
+        
+        echo -ne "Would you like to switch to this key now? [Y/n]: "
+        read -r switch_now
+        
+        if [[ "$switch_now" =~ ^[Yy]?$ ]]; then
+            local basename_key=$(basename "$key_path")
+            if switch_key "$basename_key"; then
+                print_success "Switched to new key: ${CYAN}${BOLD}$basename_key${RESET}"
+            fi
+        fi
+    else
+        echo ""
+        print_error "Failed to create key"
+    fi
+    
+    echo ""
+    echo "Press Enter to continue..."
+    read -r
+}
+
+# Non-interactive command-line mode (for backwards compatibility)
+cli_mode() {
+    local current_key=$(get_current_key)
+    
+    echo -e "${BOLD}${CYAN}"
+    echo "╔══════════════════════════════════════╗"
+    echo "║       ${KEY_ICON}  GIT-SWITCH ${KEY_ICON}            ║"
+    echo "║   SSH Key Switcher for Git           ║"
+    echo "╚══════════════════════════════════════╝"
+    echo -e "${RESET}"
+    
+    echo -e "${BOLD}Available SSH Keys:${RESET}\n"
+    
+    local key_count=0
+    for keyfile in "$SSH_DIR"/*.pub; do
+        [[ -f "$keyfile" ]] || continue
+        
+        local basename_key=$(basename "$keyfile" .pub)
+        local is_current=false
+        
+        [[ "$basename_key" == "$current_key" ]] && is_current=true
+        
+        key_count=$((key_count + 1))
+        
+        if $is_current; then
+            echo -ne "${GREEN}${BOLD}${STAR} "
+        else
+            echo -ne "  "
+        fi
+        
+        echo -ne "${CYAN}${basename_key}${RESET}"
+        
+        local aliases=$(get_key_aliases "$basename_key")
+        
+        if [[ -n "$aliases" ]]; then
+            echo -ne " ${DIM}(aliases: ${YELLOW}${aliases}${RESET}${DIM})${RESET}"
+        fi
+        
+        echo ""
+        
+        local fingerprint=$(ssh-keygen -lf "$keyfile" 2>/dev/null | awk '{print $2}')
+        echo -e "    ${DIM}$fingerprint${RESET}\n"
+    done
+    
+    if [[ $key_count -eq 0 ]]; then
+        print_error "No SSH keys found in $SSH_DIR"
+        exit 1
+    fi
+    
+    if [[ -n "$current_key" ]]; then
+        echo -e "${DIM}Current key: ${GREEN}${BOLD}$current_key${RESET}"
+    else
+        echo -e "${DIM}No key currently configured for Git${RESET}"
+    fi
+    
+    echo ""
+    echo -e "${DIM}Usage:${RESET}"
+    echo -e "  ${BOLD}git-switch${RESET}                    ${DIM}# Interactive mode${RESET}"
+    echo -e "  ${BOLD}git-switch <key-or-alias>${RESET}     ${DIM}# Quick switch${RESET}"
+    echo -e "  ${BOLD}git-switch alias <n> <key>${RESET}    ${DIM}# Create alias${RESET}"
+}
+
+# Main logic
+main() {
+    if [[ ! -d "$SSH_DIR" ]]; then
+        print_error "SSH directory not found: $SSH_DIR"
+        exit 1
+    fi
+    
+    case "${1:-}" in
+        "")
+            # Check if we're in an interactive terminal
+            if [[ -t 0 ]]; then
+                show_main_menu
+            else
+                cli_mode
+            fi
+            ;;
+        "help"|"-h"|"--help")
+            print_header
+            echo -e "${BOLD}Usage:${RESET}"
+            echo -e "  git-switch                    Interactive mode"
+            echo -e "  git-switch <key-or-alias>     Switch to specified SSH key"
+            echo -e "  git-switch alias <n> <key>    Create an alias for a key"
+            echo -e "  git-switch unalias <n>        Remove an alias"
+            echo ""
+            ;;
+        "alias")
+            if [[ -z "$2" || -z "$3" ]]; then
+                print_error "Usage: git-switch alias <alias-name> <key-name>"
+                exit 1
+            fi
+            
+            if [[ ! -f "$SSH_DIR/$3" ]]; then
+                print_error "Key not found: $3"
+                exit 1
+            fi
+            
+            save_alias "$2" "$3"
+            print_success "Created alias: ${YELLOW}${BOLD}$2${RESET} ${ARROW} ${CYAN}$3${RESET}"
+            ;;
+        "unalias")
+            if [[ -z "$2" ]]; then
+                print_error "Usage: git-switch unalias <alias-name>"
+                exit 1
+            fi
+            
+            local target=$(get_alias_target "$2")
+            
+            if [[ -z "$target" ]]; then
+                print_error "Alias not found: $2"
+                exit 1
+            fi
+            
+            remove_alias "$2"
+            print_success "Removed alias: ${YELLOW}$2${RESET}"
+            ;;
+        "list")
+            cli_mode
+            ;;
+        *)
+            # Quick switch mode
+            local target="$1"
+            local alias_target=$(get_alias_target "$target")
+            
+            if [[ -n "$alias_target" ]]; then
+                print_info "Using alias → ${CYAN}$alias_target${RESET}"
+                target="$alias_target"
+            fi
+            
+            if switch_key "$target"; then
+                print_success "Switched to key: ${CYAN}${BOLD}$target${RESET}"
+                local fingerprint=$(ssh-keygen -lf "$SSH_DIR/$target.pub" 2>/dev/null | awk '{print $2}')
+                echo -e "${DIM}Fingerprint: $fingerprint${RESET}"
+            else
+                print_error "Key not found: $target"
+                echo -e "${DIM}Run 'git-switch' to see available keys${RESET}"
+                exit 1
+            fi
+            ;;
+    esac
+}
+
+main "$@"
