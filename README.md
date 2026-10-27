@@ -263,7 +263,7 @@ $ git-switch
 
 - **GitHub** (github.com)
 - **GitLab** (gitlab.com)
-- **Bitbucket** (bitbucket.org)
+- **Bitbucket** (bitbucket.org and ssh.bitbucket.org)
 
 ### Configuration Storage
 

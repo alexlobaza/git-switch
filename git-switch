@@ -159,10 +159,13 @@ update_ssh_config() {
     
     if [[ -f "$SSH_CONFIG" ]]; then
         awk '
-            /^Host (github\.com|gitlab\.com|bitbucket\.org)$/ { skip=1; next }
-            skip && /^$/ { skip=0; next }
-            skip && /^Host / { skip=0 }
-            !skip { print }
+            /^Host (github\.com|gitlab\.com|bitbucket\.org)( ssh\.bitbucket\.org)?$/ { skip=1; next }
+            skip && /^[[:space:]]*$/ { skip=0; blank=1; next }
+            skip && /^(Host|Match) / { skip=0 }
+            skip { next }
+            # Collapse runs of blank lines and drop trailing ones so they do not pile up
+            /^[[:space:]]*$/ { blank=1; next }
+            { if (blank && printed) print ""; blank=0; printed=1; print }
         ' "$SSH_CONFIG" > "$temp_config"
         mv "$temp_config" "$SSH_CONFIG"
     else
@@ -183,7 +186,7 @@ Host gitlab.com
     IdentityFile $key_path
     IdentitiesOnly yes
 
-Host bitbucket.org
+Host bitbucket.org ssh.bitbucket.org
     HostName bitbucket.org
     User git
     IdentityFile $key_path
