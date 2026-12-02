@@ -187,7 +187,7 @@ Host gitlab.com
     IdentitiesOnly yes
 
 Host bitbucket.org ssh.bitbucket.org
-    HostName bitbucket.org
+    HostName ssh.bitbucket.org
     User git
     IdentityFile $key_path
     IdentitiesOnly yes
